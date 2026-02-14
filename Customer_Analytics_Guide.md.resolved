@@ -1,0 +1,164 @@
+# Customer Behavior & Product Performance Analytics Guide
+
+## 1. Data Cleaning & Preparation
+**Goal:** Transform raw transactional logs into a clean, analytical dataset. Real-world data is messy; returns, missing IDs, and formatting errors will skew your retention numbers if not handled first.
+
+### Key Cleaning Logic (Python)
+```python
+import pandas as pd
+import datetime as dt
+
+
+# Load data
+df = pd.read_csv('OnlineRetail.csv', encoding='ISO-8859-1')
+
+# 1. Drop rows without CustomerID (we cannot track behavior for anonymous users)
+df.dropna(subset=['CustomerID'], inplace=True)
+
+# 2. Handle Returns & Cancellations
+# Transactions with 'C' in InvoiceNo are cancellations. We should analyze them separately or remove them for purchase frequency analysis.
+# For this analysis, we remove them to focus on *net* sales behavior.
+df = df[~df['InvoiceNo'].str.contains('C', na=False)]
+
+# 3. Create TotalAmount
+df['TotalAmount'] = df['Quantity'] * df['UnitPrice']
+
+# 4. Parse Dates
+df['InvoiceDate'] = pd.to_datetime(df['InvoiceDate'])
+```
+
+### Analytical check
+*Before proceeding, always check:* `df.describe()`
+*Why?* If `min(Quantity)` is negative, you still have returns. If `max(UnitPrice)` is 0, you have free items/errors.
+
+---
+
+## 2. Cohort Analysis (Retention)
+**Business Question:** "Are we keeping the customers we acquire, or are we just filling a leaky bucket?"
+
+### The Concept
+We group customers by their **Acquisition Month** (Cohort Month) and track their activity in subsequent months (Cohort Index).
+
+### SQL Logic
+```sql
+WITH Cohort AS (
+    SELECT
+        CustomerID,
+        MIN(TRUNC(InvoiceDate, 'MM')) as AcquisitionMonth
+    FROM Transactions
+    GROUP BY 1
+),
+Activity AS (
+    SELECT
+        t.CustomerID,
+        TRUNC(t.InvoiceDate, 'MM') as ActivityMonth,
+        c.AcquisitionMonth,
+        MONTHS_BETWEEN(TRUNC(t.InvoiceDate, 'MM'), c.AcquisitionMonth) as CohortIndex
+    FROM Transactions t
+    JOIN Cohort c ON t.CustomerID = c.CustomerID
+)
+SELECT
+    AcquisitionMonth,
+    CohortIndex,
+    COUNT(DISTINCT CustomerID) as ActiveCustomers
+FROM Activity
+GROUP BY 1, 2
+ORDER BY 1, 2;
+```
+
+### Python Implementation
+```python
+# Get Acquisition Month
+df['InvoiceMonth'] = df['InvoiceDate'].dt.to_period('M')
+df['CohortMonth'] = df.groupby('CustomerID')['InvoiceDate'].transform('min').dt.to_period('M')
+
+# Calculate Cohort Index (Months passed since acquisition)
+def get_month_int(dcol):
+    return dcol.dt.year * 12 + dcol.dt.month
+
+df['CohortIndex'] = get_month_int(df['InvoiceMonth']) - get_month_int(df['CohortMonth'])
+
+# Pivot Table for Retention
+cohort_counts = df.groupby(['CohortMonth', 'CohortIndex'])['CustomerID'].nunique().unstack()
+retention_rate = cohort_counts.divide(cohort_counts[0], axis=0) # Divide by initial cohort size
+```
+
+### Interpretation
+- **High Month 1 drop-off:** Your onboarding or first-purchase experience might be poor.
+- **Stable retention after Month 3:** You have a loyal core, but struggle to convert new users to loyalists.
+
+---
+
+## 3. RFM Segmentation (Customer Value)
+**Business Question:** "Who are the whales, and who are the one-hit wonders?"
+
+### Methodology
+- **Recency (R):** Days since last purchase. (Lower is better)
+- **Frequency (F):** Number of unique orders. (Higher is better)
+- **Monetary (M):** Total spend. (Higher is better)
+
+### Python Implementation
+```python
+snapshot_date = df['InvoiceDate'].max() + dt.timedelta(days=1)
+
+rfm = df.groupby('CustomerID').agg({
+    'InvoiceDate': lambda x: (snapshot_date - x.max()).days, # Recency
+    'InvoiceNo': 'nunique', # Frequency
+    'TotalAmount': 'sum'    # Monetary
+}).rename(columns={'InvoiceDate': 'Recency', 'InvoiceNo': 'Frequency', 'TotalAmount': 'Monetary'})
+
+# Scoring (1-4 Scale using Quartiles)
+# Note: Reversed labels for Recency because lower is better
+r_labels = range(4, 0, -1) 
+f_labels = range(1, 5)
+m_labels = range(1, 5)
+
+rfm['R'] = pd.qcut(rfm['Recency'], q=4, labels=r_labels)
+rfm['F'] = pd.qcut(rfm['Frequency'].rank(method='first'), q=4, labels=f_labels) # rank needed for ties
+rfm['M'] = pd.qcut(rfm['Monetary'], q=4, labels=m_labels)
+
+rfm['RFM_Segment'] = rfm['R'].astype(str) + rfm['F'].astype(str) + rfm['M'].astype(str)
+rfm['RFM_Score'] = rfm[['R', 'F', 'M']].sum(axis=1)
+
+# Segment Logic
+def segment_customer(df):
+    if df['RFM_Score'] >= 9:
+        return 'Champions'
+    elif (df['RFM_Score'] >= 5) and (df['RFM_Score'] < 9):
+        return 'Loyal Potential'
+    else:
+        return 'At Risk/Hibernating'
+
+rfm['Customer_Segment'] = rfm.apply(segment_customer, axis=1)
+```
+
+### Interpretation
+- **Champions (444):** Bought recently, buy often, and spend the most. Reward them.
+- **At Risk (1xx):** Haven't bought in a long time. Don't spam them—send a strong win-back offer.
+
+---
+
+## 4. Product Performance (Profitability)
+**Business Question:** "Are our best-sellers actually making us money?"
+
+### Analysis Approach
+Don't just look at sales volume. Look at **Return Rate** and **Margin** (if cost data exists, otherwise implied value).
+
+### SQL Logic (Return Rate)
+```sql
+SELECT
+    StockCode,
+    Description,
+    SUM(CASE WHEN Quantity > 0 THEN Quantity ELSE 0 END) as UnitsSold,
+    SUM(CASE WHEN Quantity < 0 THEN ABS(Quantity) ELSE 0 END) as UnitsReturned,
+    (SUM(CASE WHEN Quantity < 0 THEN ABS(Quantity) ELSE 0 END) * 1.0 / 
+     NULLIF(SUM(CASE WHEN Quantity > 0 THEN Quantity ELSE 0 END), 0)) as ReturnRate
+FROM Transactions
+GROUP BY 1, 2
+HAVING SUM(Quantity) > 100 -- Filter for volume
+ORDER BY ReturnRate DESC;
+```
+
+### Interpretation
+- **High Sales + High Returns:** Product quality issue or misleading description. Revenue is vanity; returns kill profit.
+- **Low Sales + High Margin:** These are hidden gems. Can we promote them more?

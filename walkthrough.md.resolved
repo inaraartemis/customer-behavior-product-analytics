@@ -1,0 +1,38 @@
+# Analysis Walkthrough & Results
+
+## 1. Execution
+The analysis was performed using the provided [customer_analytics.py](file:///d:/personal/Projects/Customer-Lifestyle/customer_analytics.py) script on the `OnlineRetail.csv` dataset.
+
+**Run Command:**
+```bash
+python customer_analytics.py
+```
+
+## 2. Key Findings
+
+### A. Cohort Analysis (Retention)
+*Sample Output (Retention Rates):*
+| CohortMonth | Month 1 | Month 2 | Month 3 | ... | Month 12 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **2010-12** | 100% | 36.6% | 32.3% | ... | 50.3% |
+| **2011-01** | 100% | 22.1% | 26.6% | ... | 11.8% |
+
+**Interpretation:**
+- **Step-Drop:** There is a significant drop-off after the first month (only ~20-37% return). This is typical in retail but indicates a need for a "Welcome Series" email campaign or second-purchase incentive.
+- **December Cohort:** The Dec 2010 cohort is unusually strong (50% retention in Month 12). These are likely holiday shoppers who returned for the next holiday season.
+
+### B. RFM Segmentation
+*Customer Distribution:*
+- **Loyal (1852):** Frequent buyers with good spend. **Action:** Upsell and referral programs.
+- **Champions (1680):** High value, recent interaction. **Action:** VIP treatment, early access.
+- **At Risk (807):** High value in past, but no recent purchase. **Action:** Win-back campaigns (discounts).
+
+## 3. Business Recommendations
+1.  **Invest in Onboarding:** The drop from Month 1 to Month 2 is the biggest leak. Improve the post-purchase experience.
+2.  **Reactivate "At Risk":** Over 800 customers are "At Risk". A targeted campaign could recover significant revenue.
+3.  **Analyze Returns:** Use the SQL query to identify products with >10% return rates and investigate quality issues.
+
+## 4. Files Created
+- [Customer_Analytics_Guide.md](file:///C:/Users/Arpita/.gemini/antigravity/brain/0d96c055-fef3-41ec-adf5-1b8f5f0b940b/Customer_Analytics_Guide.md): Detailed step-by-step logic.
+- [customer_analytics.py](file:///d:/personal/Projects/Customer-Lifestyle/customer_analytics.py): Python script to run the analysis.
+- [analysis_queries.sql](file:///d:/personal/Projects/Customer-Lifestyle/analysis_queries.sql): SQL queries for database execution.
